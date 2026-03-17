@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Definitive Guide to Eclipse NatTable</title>
+    <!-- GitHub Markdown CSS for beautiful typography -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.0/github-markdown-dark.min.css">
+    <!-- Highlight.js for Java Code Highlighting -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/java.min.js"></script>
+
+    <style>
+        body {
+            background-color: #0d1117;
+            padding: 2rem;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+            color: #c9d1d9;
+        }
+        .container {
+            max-width: 1012px;
+            margin: 0 auto;
+            display: flex;
+            gap: 2rem;
+        }
+        .markdown-body {
+            box-sizing: border-box;
+            width: 100%;
+            background-color: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 45px;
+        }
+        /* Custom enhancements */
+        .markdown-body h1, .markdown-body h2 {
+            border-bottom-color: #21262d;
+            color: #58a6ff;
+        }
+        .markdown-body pre {
+            background-color: #161b22;
+            border: 1px solid #30363d;
+        }
+        .markdown-body code {
+            background-color: rgba(110,118,129,0.4);
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <article class="markdown-body" id="content">
+            <!-- Content will be rendered here by marked.js -->
+        </article>
+    </div>
+
+<script type="text/markdown" id="markdown-src">
+# The Definitive Guide to Eclipse NatTable
+### The Absolute Authority on High-Performance Java Grids
+---
+
+## Introduction & Core Philosophy
+Eclipse NatTable is not a "table widget" in the traditional sense of SWT `Table` or Swing `JTable`. It is a high-performance **compositional grid engine**. 
+
+The fundamental problem with native OS tables is memory and rendering limits. If you load 1,000,000 rows into a standard SWT `Table`, the OS attempts to allocate memory for 1,000,000 widget items and render them. Performance implodes.
+
+**NatTable's Philosophy:**
+1. **Never Store Data**: NatTable doesn't own or store your lists. You supply an `IDataProvider` adapter that translates your object properties into an (x, y) coordinate system.
+2. **Virtual Rendering**: NatTable only paints what is visible via the `ViewportLayer`. Millions of rows have zero impact on performance because only the ~40 rows visible on-screen are processed and painted.
+3. **Layered Architecture**: Every feature (Selection, Data formatting, Reordering, Sorting) is a distinct Layer. A "Table" is just a stack of these layers, finally drawn onto an SWT Canvas.
+4. **Declarative Configuration**: Everything visual (colors, fonts, borders, painters) and interactive (editors, keybindings, mouse behaviors) is stored in a centralized `IConfigRegistry` based on strings called "Labels".
+
+Make no mistake: NatTable has a steep learning curve because you aren't configuring properties on a single widget; you are wiring together a pipeline of spatial transformations. 
+
+This document will teach you exactly how to wire them together.
+
+---
+
+## Part 1: The Core Architecture (The Layers)
+
+Everything in NatTable implements the `ILayer` interface. Layers are stacked. A request at the top (e.g., a mouse click from the user) travels down the stack. Data from the bottom (e.g., the value "John Doe") travels up the stack to be rendered.
+
+### The Stack Pattern
+A typical layer stack looks like this (from bottom to top):
+
+1. **`IDataProvider`** (The Base)
+2. **`DataLayer`** (Dimensions & Base Rendering)
+3. **`GlazedListsEventLayer`** (Updates)
+4. **`SelectionLayer`** (Interactivity)
+5. **`ViewportLayer`** (The Window)
+
+Let's dissect exactly what each piece does.
+
+---
+
+### 1. The Foundation: `IDataProvider`
+The data provider translates your Java `List` or array into column and row indices.
+`IDataProvider` has exactly three crucial methods:
+*   `Object getDataValue(int columnIndex, int rowIndex)`
+*   `int getColumnCount()`
+*   `int getRowCount()`
+
+**Example: The `ListDataProvider`**
+Usually, you use `ListDataProvider` to translate a `List<T>` into columns using an `IColumnPropertyAccessor`.
+
+```java
+public class Person {
+    private String name;
+    private int age;
+    // Getters / Setters
+}
+
+// Map column index to property names
+String[] propertyNames = { "name", "age" };
+IColumnAccessor<Person> accessor = new ReflectiveColumnPropertyAccessor<>(propertyNames);
+
+List<Person> myPersons = getPersons();
+IDataProvider bodyDataProvider = new ListDataProvider<>(myPersons, accessor);
+```
+
+### 2. The `DataLayer`
+The `DataLayer` wraps the `IDataProvider`. 
+While the `IDataProvider` returns the *value* (e.g., "John"), the `DataLayer` assigns **dimensions** to the cells containing those values. 
+
+It holds the `SizeConfig` for columns and rows.
+*   "Column 0 is 150px wide."
+*   "Row 2 is 25px high."
+
+```java
+DataLayer bodyDataLayer = new DataLayer(bodyDataProvider);
+bodyDataLayer.setColumnWidthByPosition(0, 150);
+```
+
+### 3. The `SelectionLayer`
+If you wrap a `SelectionLayer` around a layer, you add the concept of "Selected Cells".
+When a user clicks cell (0,0), the `SelectionLayer` intercepts the SWT mouse event and stores the coordinates of the selected cell. When NatTable paints, the `SelectionLayer` adds a special `SelectionConfigLabel` to that cell, causing it to render blue.
+
+```java
+SelectionLayer selectionLayer = new SelectionLayer(bodyDataLayer);
+```
+
+### 4. The `ViewportLayer`
+The most important layer for performance. It acts as a clipping window. If the `DataLayer` is 10,000 pixels tall, but the screen is only 800 pixels tall, the `ViewportLayer` adds vertical and horizontal scrollbars and intercepts all coordinate requests.
+
+```java
+ViewportLayer viewportLayer = new ViewportLayer(selectionLayer);
+```
+
+---
+
+## Part 2: Assembling The Grid (The GridLayer)
+
+A traditional spreadsheet has a scrollable body, a fixed row header on the left, a fixed column header on the top, and an empty corner. In NatTable, you must build exactly this structure using four separate layer stacks, unified by a `GridLayer`.
+
+### The Column Header Stack
+The column header needs its own data provider (usually to show column names like "Name", "Age"). Crucially, it must be linked horizontally to the Body `ViewportLayer` and `SelectionLayer`.
+Why?
+*   If you scroll horizontally in the body, the column header must scroll horizontally with it.
+*   If you select a cell in the body, the column header must highlight to show which column is active.
+
+```java
+IDataProvider colHeaderDataProvider = new DefaultColumnHeaderDataProvider(propertyNames);
+DataLayer colHeaderDataLayer = new DefaultColumnHeaderDataLayer(colHeaderDataProvider);
+
+// The ColumnHeaderLayer links the header to the body's viewport and selection
+ColumnHeaderLayer colHeaderLayer = new ColumnHeaderLayer(
+    colHeaderDataLayer, 
+    viewportLayer, 
+    selectionLayer
+);
+```
+
+### The Row Header Stack
+Similar to the column header, but provides row indices (1, 2, 3...) and syncs vertically with the viewport.
+
+```java
+IDataProvider rowHeaderDataProvider = new DefaultRowHeaderDataProvider(bodyDataProvider);
+DataLayer rowHeaderDataLayer = new DefaultRowHeaderDataLayer(rowHeaderDataProvider);
+
+RowHeaderLayer rowHeaderLayer = new RowHeaderLayer(
+    rowHeaderDataLayer, 
+    viewportLayer, 
+    selectionLayer
+);
+```
+
+### The Corner Layer Stack
+Forms the top-left corner. Links to both headers.
+
+```java
+IDataProvider cornerDataProvider = new DefaultCornerDataProvider(
+    colHeaderDataProvider, 
+    rowHeaderDataProvider
+);
+DataLayer cornerDataLayer = new DataLayer(cornerDataProvider);
+CornerLayer cornerLayer = new CornerLayer(
+    cornerDataLayer, 
+    rowHeaderLayer, 
+    colHeaderLayer
+);
+```
+
+### The `GridLayer`
+The `GridLayer` orchestrates the four regions. When the SWT canvas needs to paint, it asks the GridLayer, which delegates to the corner, headers, or viewport based on the physical pixel coordinate.
+
+```java
+GridLayer gridLayer = new GridLayer(
+    viewportLayer,      // Bottom Right
+    colHeaderLayer,     // Top Right
+    rowHeaderLayer,     // Bottom Left
+    cornerLayer         // Top Left
+);
+
+// Instantiate the visual SWT Widget
+NatTable natTable = new NatTable(parentComposite, gridLayer, false);
+```
+
+---
+
+## Part 3: The Label System & ConfigRegistry
+
+NatTable separates logic from presentation entirely. You do not do this: `cell.setBackground(Color.RED);`. 
+
+Instead:
+1.  **Assign a Label:** You attach a string label (e.g., "ERROR_CELL" or "AGE_COLUMN") to a cell or column.
+2.  **Register a Style:** In the `IConfigRegistry`, you say: "A cell with label 'ERROR_CELL' has a red background."
+
+### Assigning Labels (The IConfigLabelAccumulator)
+To give a column a label, you add an accumulator to a Layer (usually the `DataLayer` or `ColumnOverrideLabelAccumulator`).
+
+```java
+ColumnOverrideLabelAccumulator columnLabelAccumulator = 
+    new ColumnOverrideLabelAccumulator(bodyDataLayer);
+
+// Register the accumulator so the layer knows about it
+bodyDataLayer.setConfigLabelAccumulator(columnLabelAccumulator);
+
+// Assign the label "AGE_COLUMN_LABEL" to column index 1 (the Age column)
+columnLabelAccumulator.registerColumnOverrides(1, "AGE_COLUMN_LABEL");
+```
+
+### Using the `IConfigRegistry`
+Configurations are implemented by `IConfiguration` classes. You add them to the NatTable before calling `.configure()`.
+
+```java
+natTable.addConfiguration(new AbstractRegistryConfiguration() {
+    @Override
+    public void configureRegistry(IConfigRegistry configRegistry) {
+        
+        // 1. Create a Style object
+        Style ageStyle = new Style();
+        ageStyle.setAttributeValue(
+            CellStyleAttributes.BACKGROUND_COLOR, 
+            GUIHelper.getColor(200, 255, 200) // Light Green
+        );
+        ageStyle.setAttributeValue(
+            CellStyleAttributes.FOREGROUND_COLOR, 
+            GUIHelper.COLOR_BLUE
+        );
+
+        // 2. Register the style against the label
+        configRegistry.registerConfigAttribute(
+            CellConfigAttributes.CELL_STYLE, 
+            ageStyle, 
+            DisplayMode.NORMAL, 
+            "AGE_COLUMN_LABEL"
+        );
+    }
+});
+
+// VERY IMPORTANT: configure() triggers all IConfigurations to write to the Registry
+natTable.configure();
+```
+
+*Note: `DisplayMode` is crucial. A cell can have different styles in `NORMAL`, `SELECT` (when highlighted), or `EDIT` (when being modified) display modes.*
+
+---
+
+## Part 4: Cell Painters
+
+A `Style` merely holds attributes (colors, fonts). **Painters** (`ICellPainter`) are the objects that actually put pixels on the SWT Graphics Context (`GC`).
+
+By default, NatTable maps `TextPainter` to the base display mode. It reads the style background, paints a rectangle, reads the text color and font, and draws the string.
+
+### Using Custom Painters
+What if a column contains a Boolean, and you want to draw a checkbox image instead of the text "true"/"false"? 
+You configure the `CELL_PAINTER` attribute.
+
+```java
+natTable.addConfiguration(new AbstractRegistryConfiguration() {
+    @Override
+    public void configureRegistry(IConfigRegistry registry) {
+        
+        // Use a CheckBoxPainter for the "IS_ACTIVE_COLUMN" label
+        ICellPainter checkBoxPainter = new CheckBoxPainter();
+        
+        registry.registerConfigAttribute(
+            CellConfigAttributes.CELL_PAINTER,
+            checkBoxPainter,
+            DisplayMode.NORMAL,
+            "IS_ACTIVE_COLUMN"
+        );
+    }
+});
+```
+
+### Painter Wrappers (Decorators)
+Painters can wrap each other. If you want a cell with text AND an icon next to it, use a `CellPainterWrapper`.
+Common wrappers:
+*   `BackgroundPainter` (Always put this on the bottom so backgrounds draw first).
+*   `PaddingDecorator` (Adds inset padding).
+*   `CellPainterDecorator` (Places a base painter and an edge painter together).
+
+```java
+// Give text an icon on the right
+ICellPainter basePainter = new TextPainter();
+ICellPainter iconPainter = new ImagePainter(myIconImage);
+
+ICellPainter decoratedPainter = new CellPainterDecorator(
+    basePainter, 
+    CellEdgeEnum.RIGHT, 
+    iconPainter
+);
+
+// Always wrap in BackgroundPainter, or backgrounds won't render for this cell!
+ICellPainter finalPainter = new BackgroundPainter(decoratedPainter);
+```
+
+---
+
+## Part 5: Editing Data
+
+NatTable supports rich in-cell editing. 
+
+To enable editing:
+1. Make the NatTable editable globally.
+2. Provide an `ICellEditor` (e.g., `TextCellEditor`, `ComboBoxCellEditor`).
+3. Provide an `IDisplayConverter` (Transforms UI Strings to Java Objects, e.g., String "15" -> Integer 15).
+4. Provide an `IDataValidator` (Prevents bad data from entering the model).
+
+### Complete Editing Configuration Example
+
+```java
+natTable.addConfiguration(new AbstractRegistryConfiguration() {
+    @Override
+    public void configureRegistry(IConfigRegistry registry) {
+        
+        // 1. Enable editing globally
+        registry.registerConfigAttribute(
+            EditConfigAttributes.CELL_EDITABLE_RULE, 
+            IEditableRule.ALWAYS_EDITABLE
+        );
+
+        // 2. Setup Age column editing (Label: "AGE_COLUMN")
+        
+        // Editor: Simple text box
+        registry.registerConfigAttribute(
+            EditConfigAttributes.CELL_EDITOR, 
+            new TextCellEditor(), 
+            DisplayMode.NORMAL, 
+            "AGE_COLUMN"
+        );
+
+        // Converter: String from Textbox <-> Integer in the model
+        registry.registerConfigAttribute(
+            CellConfigAttributes.DISPLAY_CONVERTER,
+            new DefaultIntegerDisplayConverter(),
+            DisplayMode.NORMAL,
+            "AGE_COLUMN"
+        );
+
+        // Validator: Prevent negative ages
+        registry.registerConfigAttribute(
+            EditConfigAttributes.DATA_VALIDATOR,
+            new IDataValidator() {
+                @Override
+                public boolean validate(int col, int row, Object val) {
+                    try {
+                        return Integer.parseInt(val.toString()) >= 0;
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }
+            },
+            DisplayMode.NORMAL,
+            "AGE_COLUMN"
+        );
+    }
+});
+```
+*Note: To actually commit the data back to your list, your `IDataProvider` must implement `setDataValue(int col, int row, Object newValue)` correctly.*
+
+---
+
+## Part 6: Event, Command & UI Binding
+
+NatTable has three distinct communication pipelines.
+
+### 1. `IUIBindingRegistry` (Mouse/Keyboard -> Actions)
+Triggers actions based on physical user inputs (Mouse down, Key presses).
+
+Example: Start editing when clicking immediately.
+```java
+natTable.addConfiguration(new AbstractUiBindingConfiguration() {
+    @Override
+    public void configureUiBindings(uiBindingRegistry) {
+        // Map Single Click -> MouseEditAction
+        uiBindingRegistry.registerFirstSingleClickBinding(
+            new CellEditorMouseEventMatcher(GridRegion.BODY), 
+            new MouseEditAction()
+        );
+    }
+});
+```
+
+### 2. Commands (`ILayerCommand`)
+Commands travel **DOWN** the layer stack to mutate state.
+Example: The UI triggers a `SelectCellCommand`. It travels down to the `SelectionLayer`, which executes it, altering its internal list of selected cells, and returns `true` (Command consumed).
+
+You can fire a command programmatically:
+```java
+// Select cell (1, 1) programmatically
+natTable.doCommand(new SelectCellCommand(natTable, 1, 1, false, false));
+```
+
+### 3. Events (`ILayerEvent`)
+Events travel **UP** the layer stack to notify of changes.
+Example: After the `SelectionLayer` consumes a `SelectCellCommand`, it fires a `CellSelectionEvent` UP the stack. The `GridLayer` catches it, repaints the table, and the Event continues up to the main application for you to catch via an `ILayerListener`.
+
+```java
+natTable.addLayerListener(new ILayerListener() {
+    @Override
+    public void handleLayerEvent(ILayerEvent event) {
+        if (event instanceof CellSelectionEvent) {
+            System.out.println("Cell was selected!");
+        }
+    }
+});
+```
+
+---
+
+## Part 7: The Master Integration: GlazedLists
+
+For serious, production-level, high-performance Eclipse RCP applications, you almost never use `ListDataProvider`. You use `GlazedLists`.
+
+**GlazedLists** is an open-source library that provides dynamic, thread-safe list transformations (Filtering, Sorting, Grouping) that fire extremely efficient events.
+
+NatTable provides a suite of GlazedLists integration classes that make sorting and filtering trivial.
+
+### The GlazedLists Stack
+
+Replace the standard `IDataProvider` with an `EventList` and an `EventListProvider`. You add an `EventLayer` to intercept changes in the list and redraw the table instantly.
+
+```java
+// 1. Core GlazedList
+EventList<Person> baseList = GlazedLists.eventList(myList);
+
+// 2. Transformed Lists
+TransformedList<Person, Person> rowObjectsGlazedList = GlazedLists.threadSafeList(baseList);
+
+// Wrap in SortedList to allow Sorting
+SortedList<Person> sortedList = new SortedList<>(rowObjectsGlazedList, null);
+
+// Wrap in FilterList to allow Filtering
+FilterList<Person> filterList = new FilterList<>(sortedList);
+
+// 3. The Data Provider
+IColumnPropertyAccessor<Person> accessor = new ReflectiveColumnPropertyAccessor<>(propertyNames);
+ListDataProvider<Person> bodyDataProvider = new ListDataProvider<>(filterList, accessor);
+
+// 4. The Layer Stack
+DataLayer bodyDataLayer = new DataLayer(bodyDataProvider);
+
+// 5. THE MAGIC: This layer listens to GlazedList events and triggers NatTable repaints
+GlazedListsEventLayer<Person> glEventLayer = new GlazedListsEventLayer<>(
+    bodyDataLayer, filterList
+);
+
+// Continue normal stacking
+SelectionLayer selectionLayer = new SelectionLayer(glEventLayer);
+ViewportLayer viewportLayer = new ViewportLayer(selectionLayer);
+```
+
+### Adding Sorting Support
+If your Body layer uses a `SortedList`, adding column header sorting is just two layers:
+
+```java
+// Inside your ColumnHeaderLayer setup...
+ISortModel sortModel = new GlazedListsSortModel<>(
+    sortedList, columnPropertyAccessor, configRegistry, bodyDataLayer
+);
+
+// Wrap the ColumnHeader DataLayer in a SortHeaderLayer
+SortHeaderLayer<Person> sortHeaderLayer = new SortHeaderLayer<>(
+    colHeaderDataLayer, sortModel
+);
+
+ColumnHeaderLayer colHeaderLayer = new ColumnHeaderLayer(
+    sortHeaderLayer, viewportLayer, selectionLayer
+);
+```
+NatTable will now automatically render sort arrows in the headers, and clicking headers will sort the GlazedList. The `GlazedListsEventLayer` will catch the sort, redrawing the body perfectly.
+
+---
+
+## Part 8: Trees & Grouping (Advanced)
+
+NatTable handles Hierarchical data (Trees) via `TreeLayer`. 
+
+To turn a list into a Tree:
+1. You must provide a `TreeList` (from GlazedLists) or a `HierarchicalWrapper`.
+2. Provide a `TreeFormat` (how to find children).
+3. Wrap your Viewport in a `TreeLayer`.
+
+```java
+// Inside Body stack
+TreeLayer treeLayer = new TreeLayer(viewportLayer, new TreeRowModel<>(treeData));
+
+// The TreeLayer provides its own Painter that draws the expand/collapse nodes [+] / [-]
+```
+The tree engine operates by dynamically hiding and showing rows in the DataLayer based on the expansion state of the parent node.
+
+---
+
+## Part 9: The Kitchen Sink (Master Code Setup)
+
+Below is an architecturally pristine, complete setup of an editable, selectable, styled NatTable Grid perfectly utilizing all layer stacks.
+
+```java
+import org.eclipse.nebula.widgets.nattable.*;
+import org.eclipse.nebula.widgets.nattable.config.*;
+import org.eclipse.nebula.widgets.nattable.data.*;
+import org.eclipse.nebula.widgets.nattable.edit.*;
+import org.eclipse.nebula.widgets.nattable.edit.editor.*;
+import org.eclipse.nebula.widgets.nattable.grid.data.*;
+import org.eclipse.nebula.widgets.nattable.grid.layer.*;
+import org.eclipse.nebula.widgets.nattable.layer.*;
+import org.eclipse.nebula.widgets.nattable.layer.cell.*;
+import org.eclipse.nebula.widgets.nattable.painter.cell.*;
+import org.eclipse.nebula.widgets.nattable.painter.cell.decorator.*;
+import org.eclipse.nebula.widgets.nattable.selection.*;
+import org.eclipse.nebula.widgets.nattable.style.*;
+import org.eclipse.nebula.widgets.nattable.util.*;
+import org.eclipse.nebula.widgets.nattable.viewport.*;
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.layout.FillLayout;
+import org.eclipse.swt.widgets.*;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class NatTableMasterClass {
+
+    public static class Task {
+        public String id;
+        public String description;
+        public boolean done;
+        
+        public Task(String id, String description, boolean done) {
+            this.id = id; this.description = description; this.done = done;
+        }
+    }
+
+    public static void main(String[] args) {
+        Display display = new Display();
+        Shell shell = new Shell(display);
+        shell.setLayout(new FillLayout());
+
+        // 1. Data Model Setup
+        List<Task> tasks = new ArrayList<>();
+        for (int i = 0; i < 50000; i++) {
+            tasks.add(new Task("T-" + i, "Execute Task " + i, i % 5 == 0));
+        }
+
+        String[] propertyNames = {"id", "description", "done"};
+        IColumnPropertyAccessor<Task> accessor = new ReflectiveColumnPropertyAccessor<>(propertyNames);
+
+        // --- BODY STACK ---
+        IDataProvider bodyDataProvider = new ListDataProvider<>(tasks, accessor);
+        DataLayer bodyDataLayer = new DataLayer(bodyDataProvider);
+        
+        // Add Label Accumulator for column styling
+        ColumnOverrideLabelAccumulator columnLabelAccumulator = new ColumnOverrideLabelAccumulator(bodyDataLayer);
+        bodyDataLayer.setConfigLabelAccumulator(columnLabelAccumulator);
+        columnLabelAccumulator.registerColumnOverrides(2, "CHECKBOX_COL");
+
+        SelectionLayer selectionLayer = new SelectionLayer(bodyDataLayer);
+        ViewportLayer viewportLayer = new ViewportLayer(selectionLayer);
+
+        // --- COLUMN HEADER STACK ---
+        IDataProvider colHeaderDataProvider = new DefaultColumnHeaderDataProvider(propertyNames);
+        DataLayer colHeaderDataLayer = new DefaultColumnHeaderDataLayer(colHeaderDataProvider);
+        ColumnHeaderLayer colHeaderLayer = new ColumnHeaderLayer(colHeaderDataLayer, viewportLayer, selectionLayer);
+
+        // --- ROW HEADER STACK ---
+        IDataProvider rowHeaderDataProvider = new DefaultRowHeaderDataProvider(bodyDataProvider);
+        DataLayer rowHeaderDataLayer = new DefaultRowHeaderDataLayer(rowHeaderDataProvider);
+        RowHeaderLayer rowHeaderLayer = new RowHeaderLayer(rowHeaderDataLayer, viewportLayer, selectionLayer);
+
+        // --- CORNER STACK ---
+        IDataProvider cornerDataProvider = new DefaultCornerDataProvider(colHeaderDataProvider, rowHeaderDataProvider);
+        DataLayer cornerDataLayer = new DataLayer(cornerDataProvider);
+        CornerLayer cornerLayer = new CornerLayer(cornerDataLayer, rowHeaderLayer, colHeaderLayer);
+
+        // --- GRID ASSEMBLY ---
+        GridLayer gridLayer = new GridLayer(viewportLayer, colHeaderLayer, rowHeaderLayer, cornerLayer);
+
+        // --- UI CREATION ---
+        // Pass false so we can add custom configurations before initialization
+        NatTable natTable = new NatTable(shell, gridLayer, false);
+
+        // --- CONFIGURATION ---
+        // Add default styling (Colors, borders, fonts)
+        natTable.addConfiguration(new DefaultNatTableStyleConfiguration());
+        
+        // Add Selection UI Bindings (Allow mouse to select cells)
+        natTable.addConfiguration(new DefaultSelectionStyleConfiguration());
+        
+        // Custom Configuration
+        natTable.addConfiguration(new AbstractRegistryConfiguration() {
+            @Override
+            public void configureRegistry(IConfigRegistry registry) {
+                // Enable global editing
+                registry.registerConfigAttribute(EditConfigAttributes.CELL_EDITABLE_RULE, IEditableRule.ALWAYS_EDITABLE);
+                
+                // Style and paint the Checkbox Column
+                ICellPainter checkboxPainter = new CheckBoxPainter();
+                registry.registerConfigAttribute(CellConfigAttributes.CELL_PAINTER, checkboxPainter, DisplayMode.NORMAL, "CHECKBOX_COL");
+                
+                // Setup Editor for Description column (index 1)
+                columnLabelAccumulator.registerColumnOverrides(1, "DESC_COL");
+                registry.registerConfigAttribute(EditConfigAttributes.CELL_EDITOR, new TextCellEditor(), DisplayMode.NORMAL, "DESC_COL");
+            }
+        });
+
+        // Initialize the table and apply configs
+        natTable.configure();
+
+        shell.open();
+        while (!shell.isDisposed()) {
+            if (!display.readAndDispatch()) display.sleep();
+        }
+        display.dispose();
+    }
+}
+```
+
+---
+
+## Summary & Golden Rules
+
+1.  **Stop thinking about properties, start thinking about Stacks.** The power of NatTable is that if you want a new behavior, you don't override the widget; you inject a new `ILayer` into the stack.
+2.  **The Viewport rules everything.** Performance comes from the viewport exclusively querying mathematical regions (e.g., "Give me pixels 0-500").
+3.  **Labels are Identity.** Use `ColumnOverrideLabelAccumulator` liberally. Tie your styles, your editors, and your painters to labels using the `IConfigRegistry`.
+4.  **GlazedLists for Production.** If you expect to handle > 10,000 rows with Sorting and Filtering, integrate GlazedLists and use `GlazedListsEventLayer` immediately.
+
+You have now mastered the matrix of Eclipse NatTable. You understand its origin, its flow of data, and how the layers assemble the grand illusion.
+
+Enjoy grid supremacy.
+</script>
+
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const markdownSrc = document.getElementById('markdown-src').textContent;
+            
+            // Configure marked.js to use highlight.js for code blocks
+            marked.setOptions({
+                highlight: function(code, lang) {
+                    const language = hljs.getLanguage(lang) ? lang : 'plaintext';
+                    return hljs.highlight(code, { language }).value;
+                },
+                langPrefix: 'hljs language-',
+                gfm: true,
+                breaks: true
+            });
+            
+            // Render markdown to HTML container
+            document.getElementById('content').innerHTML = marked.parse(markdownSrc);
+        });
+    </script>
+</body>
+</html>
